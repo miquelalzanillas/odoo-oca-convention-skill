@@ -84,6 +84,8 @@ python scripts/validate_module.py /path/to/module
 - Verifies that each OCA repository exists and has the version branch
 - Checks that each module is in that branch and installable (migrated)
 - Finds the real repository of a misplaced module (PyPI) and flags core modules
+- Marks modules installable in one of the 3 previous versions as migration candidates (⚠️)
+- Repositories and modules found are markdown links to GitHub
 - Reads a plan with `--text-file`; `--lang es` for a Spanish table; offline tests in `scripts/tests/`
 
 **Usage:**

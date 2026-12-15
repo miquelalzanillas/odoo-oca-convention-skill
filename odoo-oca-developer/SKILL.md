@@ -252,10 +252,15 @@ python scripts/check_oca_modules.py --version 19 --lang es ...           # table
 - A module that is not in the given repository: PyPI (`odoo-addon-<name>`) tells the repository that really holds it
   and its latest released series
 - A module of Odoo itself is reported as core, not OCA
+- A module not migrated to the version but installable in one of the 3 previous versions (in its repository or in the one
+  PyPI names) is a **migration candidate**, with a link to the branch it comes from
 
-The output is a table (✅ migrated, ⚠️ pending migration, ❌ wrong, ❔ not verifiable now) and a last line
-`OCA_CHECK: N checked, N ok, N pending migration, N wrong, N unverified`. Drop or replace every ❌ before delivering a
-design, and mark ⚠️ modules as pending migration.
+The output is a table (✅ migrated, ⚠️ migration candidate or pending migration, ❌ wrong, ❔ not verifiable now) whose
+repositories and modules are links to GitHub (only what was found), and a last line
+`OCA_CHECK: N checked, N ok, N to migrate, N wrong, N unverified`. Drop or replace every ❌ before delivering a design.
+Do not discard a ⚠️ module that brings value to the flow: propose migrating it to the target version (see
+`references/openupgrade_migration.md` and the OCA migration guide) as an explicit task with its estimated effort,
+instead of presenting it as available.
 
 ## Workflow Decision Tree
 
