@@ -235,6 +235,28 @@ flake8 module_name/
 pylint --load-plugins=pylint_odoo module_name/
 ```
 
+### 7. Verify OCA Modules for a Version
+
+Never assume an OCA repository or module exists for the target version: models often invent repositories, place a module
+in the wrong one, call a core module OCA, or list modules not yet migrated. Check every OCA module you propose:
+
+```bash
+python scripts/check_oca_modules.py --version 19.0 OCA/sale-workflow/sale_order_type OCA/contract/contract
+python scripts/check_oca_modules.py --version 19 --text-file plan.md     # every OCA/<repo> line and its `modules`
+python scripts/check_oca_modules.py --version 19 --lang es ...           # table in Spanish
+```
+
+**What is checked** (GitHub and PyPI, public names only, cached for a day):
+- The repository exists and has the version branch
+- The module is in that branch and its manifest is installable (migrated); `installable: False` means migration pending
+- A module that is not in the given repository: PyPI (`odoo-addon-<name>`) tells the repository that really holds it
+  and its latest released series
+- A module of Odoo itself is reported as core, not OCA
+
+The output is a table (✅ migrated, ⚠️ pending migration, ❌ wrong, ❔ not verifiable now) and a last line
+`OCA_CHECK: N checked, N ok, N pending migration, N wrong, N unverified`. Drop or replace every ❌ before delivering a
+design, and mark ⚠️ modules as pending migration.
+
 ## Workflow Decision Tree
 
 **"I need to create a new Odoo module"**
@@ -261,6 +283,11 @@ pylint --load-plugins=pylint_odoo module_name/
 → Follow OCA naming: `<core_module>_<feature>`
 → Keep changes minimal and focused
 
+**"I'm proposing OCA modules for a design or demo"** / **"Is module X migrated to 19.0?"**
+→ Run `scripts/check_oca_modules.py --version <version>` with every `OCA/<repo>/<module>`
+→ Replace modules in the wrong repository with the one it reports; drop core modules from the OCA list
+→ Mark modules pending migration; never present a ❌ module as available
+
 **"I'm not sure if my module follows OCA conventions"**
 → Run `scripts/validate_module.py`
 → Check [oca_conventions.md](references/oca_conventions.md)
@@ -273,6 +300,7 @@ pylint --load-plugins=pylint_odoo module_name/
 ### scripts/
 - **init_oca_module.py**: Create new Odoo module with OCA-compliant structure
 - **validate_module.py**: Validate module against OCA conventions
+- **check_oca_modules.py**: Verify that OCA repositories and modules exist and are migrated to an Odoo version
 
 ### references/
 - **oca_conventions.md**: Complete OCA coding standards and module structure guidelines
