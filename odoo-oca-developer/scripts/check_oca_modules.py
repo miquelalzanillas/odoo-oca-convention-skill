@@ -4,7 +4,9 @@
 Deterministic check of a list of OCA modules (typically proposed by a model in a design or demo plan): the repository
 exists, it has the version branch, the module is in that branch and its manifest is installable (migrated). When a module
 is not where it was placed, PyPI (where the OCA publishes every addon as odoo-addon-<name>) tells which repository really
-holds it and whether there is a release for the version; a module of Odoo itself is reported as core, not OCA.
+holds it and whether there is a release for the version; a module of Odoo itself is reported as core, not OCA. A module that
+is not migrated but is installable in one of the 3 previous versions is a migration candidate (⚠️), not a dead end: if it
+brings value, propose migrating it. Repositories and modules found are markdown links to GitHub.
 
 Only public names leave the machine (repository, module, version), sent to raw.githubusercontent.com, api.github.com and
 pypi.org. Answers are cached for a day (--cache, default ~/.cache/odoo-oca-developer/oca-check.json).
@@ -40,9 +42,14 @@ MODULE = re.compile(r"^[a-z0-9][a-z0-9_]{1,79}$")
 VERSION = re.compile(r"^(1\d|2\d)(?:\.0)?$")
 # In a text: "OCA/sale-workflow" (or OCA/sale-workflow/sale_order_type) and, on the same line, `module` names or a
 # "(module, module)" / "→ module, module" / ": module" list right after the repository.
-REPO_IN_TEXT = re.compile(r"\bOCA/([A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9])(?:/([a-z0-9_]+))?")
+# Not inside a URL: GitHub URLs of the OCA are read first as OCA/<repo>[/<module>] (GITHUB_OCA_URL), other hosts are ignored.
+REPO_IN_TEXT = re.compile(r"(?<![\w/.-])OCA/([A-Za-z0-9][A-Za-z0-9_.-]*[A-Za-z0-9])(?:/([a-z0-9_]+))?")
+GITHUB_OCA_URL = re.compile(r"https?://github\.com/OCA/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.git)?"
+                            r"(?:/tree/[^/\s)\]>]+(?:/([a-z0-9_]+))?)?(?=[/\s)\]>#?]|$)[^\s)\]>]*")
 TICKED = re.compile(r"`([a-z][a-z0-9_]{2,79})`")
 LISTED = re.compile(r"^[\s*`|]*(?:\(|→|->|:)\s*([a-z0-9_, ]+)")
+GITHUB = "https://github.com"
+PREVIOUS = 3  # earlier versions where a module not yet migrated still counts as a migration candidate
 
 OK, WARN, FAIL, UNKNOWN = "✅", "⚠️", "❌", "❔"
 TEXT = {
@@ -53,6 +60,10 @@ TEXT = {
         "unknown": "cannot be verified now (offline or GitHub rate limit)",
         "migrated": "migrated to {v}", "manifest_version": " (version {m})",
         "not_installable": "in the {v} branch but not installable: migration pending",
+        "candidate": "not migrated to {v}; available in {p}: migration candidate",
+        "candidate_pending": "in the {v} branch but not installable; installable in {p}: migration candidate",
+        "elsewhere_candidate": "not in {r}: it is in OCA/{o}, not migrated to {v}; available in {p}: migration candidate",
+        "branch_older": "the repository has no {v} branch yet; latest branch {p}: its modules need migration",
         "core": "standard Odoo module (core), not OCA",
         "elsewhere": "not in {r}: it is in OCA/{o}, migrated to {v}",
         "elsewhere_pending": "not in {r}: it is in OCA/{o}, {v} branch not migrated",
@@ -71,6 +82,10 @@ TEXT = {
         "unknown": "no verificable ahora (sin conexión o límite de GitHub)",
         "migrated": "migrado a {v}", "manifest_version": " (versión {m})",
         "not_installable": "está en la rama {v} pero no es instalable: migración pendiente",
+        "candidate": "no está migrado a {v}; disponible en {p}: candidato a migración",
+        "candidate_pending": "está en la rama {v} pero no es instalable; instalable en {p}: candidato a migración",
+        "elsewhere_candidate": "no está en {r}: es de OCA/{o}, sin migrar a {v}; disponible en {p}: candidato a migración",
+        "branch_older": "el repositorio aún no tiene rama {v}; última rama {p}: sus módulos requieren migración",
         "core": "es un módulo estándar de Odoo (core), no de OCA",
         "elsewhere": "no está en {r}: está en OCA/{o}, migrado a {v}",
         "elsewhere_pending": "no está en {r}: está en OCA/{o}, rama {v} sin migrar",
@@ -172,14 +187,67 @@ def pypi(web, module, version):
     return repo, any(r.startswith(version + ".") for r in releases), (f"{series[-1]}.0" if series else "")
 
 
+def previous_versions(version, count=PREVIOUS):
+    """The `count` major versions before `version` ("19.0" -> 18.0, 17.0, 16.0)."""
+    major = int(version.split(".")[0])
+    return [f"{major - n}.0" for n in range(1, count + 1) if major - n >= 8]
+
+
+def manifest_file(version):
+    """__manifest__.py since 10.0, __openerp__.py before."""
+    return "__manifest__.py" if int(version.split(".")[0]) >= 10 else "__openerp__.py"
+
+
+def available_before(web, repo, module, version):
+    """(most recent previous version where the module is installable in the repository or None, whether some answer could
+    not be obtained). A rate limit or a network error is not a "no": the caller reports it as not verifiable."""
+    unknown = False
+    for older in previous_versions(version):
+        status, text = web.get(f"{RAW}/OCA/{repo}/{older}/{module}/{manifest_file(older)}")
+        if status == 200 and installable(text)[0]:
+            return older, False
+        unknown = unknown or status is None
+    return None, unknown
+
+
+def branch_before(web, repo, version):
+    """Most recent of the previous versions that has a branch in the repository, or None."""
+    for older in previous_versions(version):
+        status, _ = web.get(f"{RAW}/OCA/{repo}/{older}/README.md")
+        if status == 200:
+            return older
+    return None
+
+
+def repo_url(repo, branch=None):
+    return f"{GITHUB}/OCA/{repo}" + (f"/tree/{branch}" if branch else "")
+
+
+def module_url(repo, branch, module):
+    return f"{GITHUB}/OCA/{repo}/tree/{branch}/{module}"
+
+
 def check(web, repo, module, version, lang="en"):
-    """One row: (repository, module, mark, explanation)."""
+    """One row: (repository, module, mark, explanation, links). links holds the GitHub URLs of what was found:
+    {"repo": url or None, "module": url or None}; nothing is linked that the check did not see."""
     t = TEXT[lang]
     shown = f"OCA/{repo}" if repo else "—"
+
+    def row(mark, note, repo_link=None, module_link=None):
+        return shown, module or "", mark, note, {"repo": repo_link, "module": module_link}
+
     if not module:
-        key = {"ok": "branch_ok", "no_branch": "no_branch", "no_repo": "no_repo"}.get(branch_status(web, repo, version), "unknown")
-        mark = {"branch_ok": OK, "unknown": UNKNOWN}.get(key, FAIL)
-        return shown, "", mark, t[key].format(v=version)
+        status = branch_status(web, repo, version)
+        if status == "ok":
+            return row(OK, t["branch_ok"].format(v=version), repo_url(repo, version))
+        if status == "no_branch":
+            older = branch_before(web, repo, version)
+            if older:
+                return row(WARN, t["branch_older"].format(v=version, p=older), repo_url(repo, older))
+            return row(FAIL, t["no_branch"].format(v=version), repo_url(repo))
+        if status == "no_repo":
+            return row(FAIL, t["no_repo"].format(v=version))
+        return row(UNKNOWN, t["unknown"])
     unreachable = False
     if repo:
         status, text = web.get(f"{RAW}/OCA/{repo}/{version}/{module}/__manifest__.py")
@@ -187,36 +255,52 @@ def check(web, repo, module, version, lang="en"):
             ready, manifest_version = installable(text)
             if ready:
                 extra = t["manifest_version"].format(m=manifest_version) if manifest_version else ""
-                return shown, module, OK, t["migrated"].format(v=version) + extra
-            return shown, module, WARN, t["not_installable"].format(v=version)
+                return row(OK, t["migrated"].format(v=version) + extra, repo_url(repo, version), module_url(repo, version, module))
+            older, _ = available_before(web, repo, module, version)
+            if older:
+                return row(WARN, t["candidate_pending"].format(v=version, p=older), repo_url(repo, version),
+                           module_url(repo, older, module))
+            return row(WARN, t["not_installable"].format(v=version), repo_url(repo, version), module_url(repo, version, module))
         unreachable = status is None
     status, _ = web.get(f"{RAW}/odoo/odoo/{version}/addons/{module}/__manifest__.py")
     if status == 200:
-        return shown, module, FAIL, t["core"]
+        return row(FAIL, t["core"], None, f"{GITHUB}/odoo/odoo/tree/{version}/addons/{module}")
     package = pypi(web, module, version)
     latest = t["latest"].format(s=package[2]) if package and package[2] else ""
     if package and package[0] and package[0] != repo:
         other = package[0]
         status, text = web.get(f"{RAW}/OCA/{other}/{version}/{module}/__manifest__.py")
+        if status == 200 and installable(text)[0]:
+            return row(FAIL, t["elsewhere"].format(r=shown, o=other, v=version), None, module_url(other, version, module))
+        older, unknown = available_before(web, other, module, version)
+        if older:
+            return row(WARN, t["elsewhere_candidate"].format(r=shown, o=other, v=version, p=older), None,
+                       module_url(other, older, module))
+        if unknown or status is None:
+            return row(UNKNOWN, t["unknown"])
         if status == 200:
-            key = "elsewhere" if installable(text)[0] else "elsewhere_pending"
-            return shown, module, FAIL, t[key].format(r=shown, o=other, v=version)
-        return shown, module, FAIL, t["elsewhere_missing"].format(r=shown, o=other, v=version, l=latest)
+            return row(FAIL, t["elsewhere_pending"].format(r=shown, o=other, v=version), None, module_url(other, version, module))
+        return row(FAIL, t["elsewhere_missing"].format(r=shown, o=other, v=version, l=latest))
     if repo:
+        older, unknown = (None, True) if unreachable else available_before(web, repo, module, version)
+        if older:
+            return row(WARN, t["candidate"].format(v=version, p=older), repo_url(repo), module_url(repo, older, module))
+        unreachable = unreachable or unknown
         branch = branch_status(web, repo, version)
         if branch in ("no_repo", "no_branch"):
-            return shown, module, FAIL, t[branch].format(v=version)
+            return row(FAIL, t[branch].format(v=version), repo_url(repo) if branch == "no_branch" else None)
         if branch is None or unreachable:
-            return shown, module, UNKNOWN, t["unknown"]
+            return row(UNKNOWN, t["unknown"])
     if package:
-        return shown, module, FAIL, t["not_migrated"].format(v=version, l=latest)
-    return shown, module, FAIL, t["nowhere"].format(r=shown if repo else "OCA", v=version)
+        return row(FAIL, t["not_migrated"].format(v=version, l=latest), repo_url(repo, version) if repo else None)
+    return row(FAIL, t["nowhere"].format(r=shown if repo else "OCA", v=version))
 
 
 def extract(text):
     """OCA repositories and their modules mentioned in a text, in order of appearance."""
     items = []
     for line in text.splitlines():
+        line = GITHUB_OCA_URL.sub(lambda m: f" OCA/{m.group(1)}" + (f"/{m.group(2)}" if m.group(2) else "") + " ", line)
         found = list(REPO_IN_TEXT.finditer(line))
         for index, match in enumerate(found):
             repo, module = match.group(1).rstrip(".-_"), match.group(2)
@@ -249,11 +333,16 @@ def parse_item(value):
 def report(rows, version, skipped, lang="en"):
     t = TEXT[lang]
     lines = [t["header"].format(v=version), "|---|---|---|"]
-    lines += [f"| {repo} | {f'`{module}`' if module else '—'} | {mark} {note} |" for repo, module, mark, note in rows]
+    for repo, module, mark, note, links in rows:
+        repo_cell = f"[{repo}]({links['repo']})" if links.get("repo") else repo
+        module_cell = f"`{module}`" if module else "—"
+        if module and links.get("module"):
+            module_cell = f"[{module_cell}]({links['module']})"
+        lines.append(f"| {repo_cell} | {module_cell} | {mark} {note} |")
     if skipped:
         lines += ["", t["more"].format(n=skipped, m=MAX_ITEMS)]
     counts = {mark: sum(1 for row in rows if row[2] == mark) for mark in (OK, WARN, FAIL, UNKNOWN)}
-    lines += ["", f"OCA_CHECK: {len(rows)} checked, {counts[OK]} ok, {counts[WARN]} pending migration, "
+    lines += ["", f"OCA_CHECK: {len(rows)} checked, {counts[OK]} ok, {counts[WARN]} to migrate, "
                   f"{counts[FAIL]} wrong, {counts[UNKNOWN]} unverified"]
     return "\n".join(lines)
 
