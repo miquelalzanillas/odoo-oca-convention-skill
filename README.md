@@ -12,7 +12,8 @@ odoo-oca-developer/
 ├── SKILL.md                          (406 lines - main guide)
 ├── scripts/
 │   ├── init_oca_module.py           (Script to create modules)
-│   └── validate_module.py           (Script to validate modules)
+│   ├── validate_module.py           (Script to validate modules)
+│   └── check_oca_modules.py         (Script to verify OCA modules for a version)
 ├── references/
 │   ├── oca_conventions.md           (342 lines - OCA conventions)
 │   └── openupgrade_migration.md     (315 lines - migration guide)
@@ -77,6 +78,17 @@ python scripts/init_oca_module.py my_module --path ./addons --version 17.0
 **Usage:**
 ```bash
 python scripts/validate_module.py /path/to/module
+```
+
+#### `check_oca_modules.py`
+- Verifies that each OCA repository exists and has the version branch
+- Checks that each module is in that branch and installable (migrated)
+- Finds the real repository of a misplaced module (PyPI) and flags core modules
+- Reads a plan with `--text-file`; `--lang es` for a Spanish table; offline tests in `scripts/tests/`
+
+**Usage:**
+```bash
+python scripts/check_oca_modules.py --version 19.0 OCA/sale-workflow/sale_order_type OCA/contract
 ```
 
 ### 4. Module Template
